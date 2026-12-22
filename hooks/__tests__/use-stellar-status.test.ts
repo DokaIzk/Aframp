@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { useStellarStatus } from '@/hooks/use-stellar-status'
 
 // Mock fetch globally
@@ -214,5 +214,76 @@ describe('useStellarStatus', () => {
     })
 
     delete process.env.NEXT_PUBLIC_STELLAR_NETWORK
+  })
+})
+
+describe('useStellarStatus after unmount', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('does not update state when the response arrives after unmount', async () => {
+    let resolveFetch: (value: unknown) => void = () => {}
+    mockFetch.mockReturnValue(
+      new Promise((resolve) => {
+        resolveFetch = resolve
+      })
+    )
+    const { result, unmount } = renderHook(() => useStellarStatus())
+    unmount()
+
+    await act(() =>
+      Promise.resolve().then(() =>
+        resolveFetch({
+          ok: true,
+          json: () => ({ status: { indicator: 'major', description: 'Late outage' } }),
+        })
+      )
+    )
+
+    expect(result.current.status).toBe('loading')
+    expect(result.current.description).toBe('Loading network status...')
+  })
+
+  it('does not report an error when the request fails after unmount', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {})
+    let rejectFetch: (reason: Error) => void = () => {}
+    mockFetch.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectFetch = reject
+      })
+    )
+    const { result, unmount } = renderHook(() => useStellarStatus())
+    unmount()
+
+    await act(() => Promise.resolve().then(() => rejectFetch(new Error('late failure'))))
+
+    expect(result.current.status).toBe('loading')
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('treats a status page without an indicator as operational', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => ({ status: { description: 'Quiet day' } }),
+    })
+
+    const { result } = renderHook(() => useStellarStatus())
+
+    await waitFor(() => expect(result.current.status).toBe('operational'))
+    expect(result.current.description).toBe('Quiet day')
+  })
+
+  it('treats a status page without a description as an unknown status', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: () => ({ status: { indicator: 'minor' } }),
+    })
+
+    const { result } = renderHook(() => useStellarStatus())
+
+    await waitFor(() => expect(result.current.status).toBe('degraded'))
+    expect(result.current.description).toBe('Unknown status')
   })
 })
